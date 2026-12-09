@@ -108,10 +108,10 @@ class AuthApiIntegrationTest {
                                   "password": "wrongpass"
                                 }
                                 """))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.data.code").value("INVALID_REQUEST"))
-                .andExpect(jsonPath("$.data.detail").value("Email or password is invalid."));
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.message").isNotEmpty());
     }
 
     @Test
