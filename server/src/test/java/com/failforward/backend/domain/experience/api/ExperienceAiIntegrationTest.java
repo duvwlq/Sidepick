@@ -21,14 +21,14 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
 
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Transactional
+@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:sidepick-experience-ai;MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ExperienceAiIntegrationTest extends ApiIntegrationTestSupport {
 
@@ -77,11 +77,8 @@ class ExperienceAiIntegrationTest extends ApiIntegrationTestSupport {
                                 """))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.success").value(true))
-                .andExpect(jsonPath("$.data.analysis.structuredSummary").value("시장 검증과 초기 홍보 전략이 부족해 수요 확보에 실패했습니다."))
-                .andExpect(jsonPath("$.data.analysis.keywords[0]").value("market research gap"))
-                .andExpect(jsonPath("$.data.analysis.failureCategory").value("타겟분석실패"))
-                .andExpect(jsonPath("$.data.analysis.riskLevel").value("high"))
-                .andExpect(jsonPath("$.data.hasPatternAnalysis").value(true))
+                .andExpect(jsonPath("$.data.analysis").isEmpty())
+                .andExpect(jsonPath("$.data.hasPatternAnalysis").value(false))
                 .andReturn();
 
         long experienceId = readId(createResult);
@@ -174,7 +171,7 @@ class ExperienceAiIntegrationTest extends ApiIntegrationTestSupport {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.analysis.structuredSummary").value("Initial AI summary"))
+                .andExpect(jsonPath("$.data.analysis").isEmpty())
                 .andReturn();
 
         long experienceId = readId(createResult);
@@ -198,9 +195,7 @@ class ExperienceAiIntegrationTest extends ApiIntegrationTestSupport {
                                 }
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.analysis.structuredSummary").value("Updated AI summary"))
-                .andExpect(jsonPath("$.data.analysis.keywords[0]").value("updated pattern"))
-                .andExpect(jsonPath("$.data.analysis.riskLevel").value("low"));
+                .andExpect(jsonPath("$.data.analysis.structuredSummary").value("Initial AI summary"));
 
         mockMvc.perform(get("/api/experiences/{experienceId}", experienceId))
                 .andExpect(status().isOk())

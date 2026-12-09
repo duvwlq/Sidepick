@@ -4,17 +4,19 @@
 > 실패 경험을 기록하고, AI가 유사 사례와 다음 액션을 분석해주는 서비스입니다.
 
 <p align="left">
-  <img src="https://img.shields.io/badge/Status-Production-111111?style=for-the-badge" alt="status" />
-  <img src="https://img.shields.io/badge/MVP-Live-3A7AFE?style=for-the-badge" alt="mvp" />
+  <img src="https://img.shields.io/badge/Status-Portfolio%20Archive-111111?style=for-the-badge" alt="status" />
+  <img src="https://img.shields.io/badge/MVP-Team%20Project-3A7AFE?style=for-the-badge" alt="mvp" />
   <img src="https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?style=for-the-badge" alt="frontend" />
   <img src="https://img.shields.io/badge/Backend-Spring%20Boot-6DB33F?style=for-the-badge" alt="backend" />
   <img src="https://img.shields.io/badge/AI-FastAPI%20%2B%20Claude-009688?style=for-the-badge" alt="ai" />
   <img src="https://img.shields.io/badge/Infra-Amplify%20%7C%20EC2%20%7C%20RDS-FF9900?style=for-the-badge" alt="infra" />
 </p>
 
-**Live**
-- Service: [side-pick.app](https://side-pick.app)
-- API: [api.side-pick.app/api](https://api.side-pick.app/api)
+**과거 배포 주소:** [서비스](https://side-pick.app) · [API](https://api.side-pick.app/api). 현재 외부 가용성·운영 기간·개인 운영 책임은 이 저장소의 검증 결과로 확인되지 않았습니다.
+
+**이번 초안 PR의 백엔드 범위:** 경험 저장 커밋 뒤 AI 분석을 별도 트랜잭션에서 실행합니다. 생성 응답은 `201`과 분석 대기 상태이며, AI/DB 실패 후에도 경험 행이 유지됩니다. [구현](server/src/main/java/com/failforward/backend/domain/analysis/service/AIAnalysisService.java) · [실패 격리 테스트](server/src/test/java/com/failforward/backend/domain/experience/api/ExperienceAiFailureIsolationTest.java) · [비동기 경계 테스트](server/src/test/java/com/failforward/backend/domain/experience/api/ExperienceAsyncCommitIntegrationTest.java) · [검증 범위와 남은 위험](docs/validation/analysis-after-commit-2026-12-09.md). 이 변경은 PR 병합 전까지 공개 `main`의 기능이 아닙니다.
+
+팀 전체 기능과 개인 기여는 구분합니다. 본인 계정 `duvwlq`의 [백엔드 경험 흐름](https://github.com/duvwlq/Sidepick/commit/ec7f08df)과 [AI 연동·테스트](https://github.com/duvwlq/Sidepick/commit/d6aad353) 커밋은 해당 코드 범위의 근거이며, 외부 서비스 운영 기간의 근거는 아닙니다.
 
 ---
 
