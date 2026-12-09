@@ -163,6 +163,12 @@ public final class AnalysisDtos {
         try {
             return OBJECT_MAPPER.readValue(value, new TypeReference<>() {});
         } catch (Exception ignored) {
+            try {
+                String nestedJson = OBJECT_MAPPER.readValue(value, String.class);
+                return OBJECT_MAPPER.readValue(nestedJson, new TypeReference<>() {});
+            } catch (Exception nestedIgnored) {
+                // Fall through to the legacy comma-separated format.
+            }
         }
 
         String normalized = value.replace("[", "").replace("]", "").replace("\"", "");

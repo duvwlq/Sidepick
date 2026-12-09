@@ -5,6 +5,7 @@ import com.failforward.backend.common.api.AiServerParseException;
 import com.failforward.backend.common.api.AiServerTimeoutException;
 import com.failforward.backend.common.api.NotFoundException;
 import com.failforward.backend.common.config.AiServerProperties;
+import com.failforward.backend.common.security.CurrentUserProvider;
 import com.failforward.backend.domain.analysis.dto.AiServerDtos.AiAnalysisRequest;
 import com.failforward.backend.domain.analysis.dto.AiServerDtos.AiAnalysisResponse;
 import com.failforward.backend.domain.analysis.dto.AnalysisDtos.MatchedCaseResponse;
@@ -19,15 +20,25 @@ import com.failforward.backend.domain.experience.repository.FailureExperienceRep
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
@@ -46,6 +57,13 @@ public class AIAnalysisService {
     private final AiServerProperties aiServerProperties;
     private final AIAnalysisSupport analysisSupport;
     private final DemoScenarioSupport demoScenarioSupport;
+    private final CurrentUserProvider currentUserProvider;
+    @Qualifier("analysisTaskExecutor")
+    private final Executor analysisTaskExecutor;
+    private final PlatformTransactionManager transactionManager;
+    private final ApplicationEventPublisher eventPublisher;
+    private final Set<Long> inFlightExperienceIds = ConcurrentHashMap.newKeySet();
+    private final Set<Long> pendingRefreshIds = ConcurrentHashMap.newKeySet();
 
     public Optional<AiAnalysis> findByExperience(FailureExperience experience) {
         return aiAnalysisRepository.findByExperience(experience);
@@ -72,6 +90,9 @@ public class AIAnalysisService {
     @Transactional
     public PatternAnalysisResponse createAnalysis(Long experienceId) {
         FailureExperience experience = getExperience(experienceId);
+        if (!experience.getUser().getId().equals(currentUserProvider.getCurrentUser().id())) {
+            throw new AccessDeniedException("Only the experience owner can request analysis.");
+        }
         AiAnalysis analysis = aiAnalysisRepository.findByExperience(experience)
                 .orElseGet(() -> requestAndPersistAnalysis(experience));
         return PatternAnalysisResponse.from(analysis);
@@ -95,13 +116,8 @@ public class AIAnalysisService {
         if (demoAnalysis.isPresent()) {
             return demoAnalysis;
         }
-        try {
-            return Optional.of(requestAndPersistAnalysis(experience));
-        } catch (Exception exception) {
-            log.warn("AI analysis skipped for experienceId={} because AI server call failed: {}",
-                    experience.getId(), exception.getMessage());
-            return Optional.empty();
-        }
+        requestAnalysisAfterCommit(experience.getId(), false);
+        return Optional.empty();
     }
 
     @Transactional
@@ -111,13 +127,60 @@ public class AIAnalysisService {
         if (demoAnalysis.isPresent()) {
             return demoAnalysis;
         }
-        try {
-            return Optional.of(requestAndPersistAnalysis(experience, existing.orElse(null)));
-        } catch (Exception exception) {
-            log.warn("AI re-analysis skipped for experienceId={} because AI server call failed: {}",
-                    experience.getId(), exception.getMessage());
-            return existing;
+        requestAnalysisAfterCommit(experience.getId(), true);
+        return existing;
+    }
+
+    private void requestAnalysisAfterCommit(Long experienceId, boolean forceRefresh) {
+        eventPublisher.publishEvent(new AnalysisRequestedEvent(experienceId, forceRefresh));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void handleAnalysisRequested(AnalysisRequestedEvent event) {
+        scheduleAnalysis(event.experienceId(), event.forceRefresh());
+    }
+
+    private void scheduleAnalysis(Long experienceId, boolean forceRefresh) {
+        if (!inFlightExperienceIds.add(experienceId)) {
+            if (forceRefresh) {
+                pendingRefreshIds.add(experienceId);
+            }
+            log.info("ai_analysis_request_already_in_flight experienceId={}", experienceId);
+            return;
         }
+
+        try {
+            analysisTaskExecutor.execute(() -> {
+                TransactionTemplate template = new TransactionTemplate(transactionManager);
+                template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                try {
+                    template.executeWithoutResult(status -> processAnalysisJob(experienceId, forceRefresh));
+                } catch (AiServerException exception) {
+                    log.warn("AI analysis skipped for experienceId={} because AI server call failed: {}",
+                            experienceId, exception.getMessage());
+                } catch (RuntimeException exception) {
+                    log.error("AI analysis persistence failed for experienceId={}", experienceId, exception);
+                    throw exception;
+                } finally {
+                    inFlightExperienceIds.remove(experienceId);
+                    if (pendingRefreshIds.remove(experienceId)) {
+                        scheduleAnalysis(experienceId, true);
+                    }
+                }
+            });
+        } catch (RuntimeException exception) {
+            inFlightExperienceIds.remove(experienceId);
+            throw exception;
+        }
+    }
+
+    private void processAnalysisJob(Long experienceId, boolean forceRefresh) {
+        FailureExperience experience = getExperience(experienceId);
+        AiAnalysis existingAnalysis = aiAnalysisRepository.findByExperience(experience).orElse(null);
+        if (existingAnalysis != null && !forceRefresh) {
+            return;
+        }
+        requestAndPersistAnalysis(experience, existingAnalysis);
     }
 
     private AiAnalysis requestAndPersistAnalysis(FailureExperience experience) {
