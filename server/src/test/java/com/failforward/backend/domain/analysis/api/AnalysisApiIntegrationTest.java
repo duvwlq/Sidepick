@@ -61,7 +61,7 @@ class AnalysisApiIntegrationTest extends ApiIntegrationTestSupport {
     }
 
     @Test
-    void getReportReturnsNotReadyWhenAnalysisDoesNotExist() throws Exception {
+    void getReportReturnsErrorWhenAnalysisFailed() throws Exception {
         String token = registerAndLogin("report_pending@sidepick.dev", "password123", "reportPending", "20s");
         expectAiFailure();
         long experienceId = createExperience(token, "Pending report", "This experience has no stored analysis yet.");
@@ -70,7 +70,7 @@ class AnalysisApiIntegrationTest extends ApiIntegrationTestSupport {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.experienceId").value(experienceId))
-                .andExpect(jsonPath("$.data.reportStatus").value("NOT_READY"))
+                .andExpect(jsonPath("$.data.reportStatus").value("ERROR"))
                 .andExpect(jsonPath("$.data.analysisId").isEmpty())
                 .andExpect(jsonPath("$.data.similarCases.length()").value(0));
 

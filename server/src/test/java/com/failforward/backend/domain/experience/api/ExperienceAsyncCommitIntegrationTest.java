@@ -80,6 +80,9 @@ class ExperienceAsyncCommitIntegrationTest extends ApiIntegrationTestSupport {
                     "select count(*) from failure_experiences where id = ?", Integer.class, experienceId)).isEqualTo(1);
             assertThat(jdbcTemplate.queryForObject(
                     "select count(*) from ai_analysis where experience_id = ?", Integer.class, experienceId)).isZero();
+            mockMvc.perform(get("/api/reports/{experienceId}", experienceId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.reportStatus").value("NOT_READY"));
             mockMvc.perform(patch("/api/experiences/{experienceId}", experienceId)
                             .header(HttpHeaders.AUTHORIZATION, bearer(token))
                             .contentType(MediaType.APPLICATION_JSON)

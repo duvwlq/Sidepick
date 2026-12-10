@@ -12,8 +12,10 @@ import com.failforward.backend.domain.analysis.dto.AnalysisDtos.MatchedCaseRespo
 import com.failforward.backend.domain.analysis.dto.AnalysisDtos.PatternAnalysisResponse;
 import com.failforward.backend.domain.analysis.dto.AnalysisDtos.AnalysisReportResponse;
 import com.failforward.backend.domain.analysis.entity.AiAnalysis;
+import com.failforward.backend.domain.analysis.entity.AnalysisRequest;
 import com.failforward.backend.domain.analysis.entity.MatchedCase;
 import com.failforward.backend.domain.analysis.repository.AiAnalysisRepository;
+import com.failforward.backend.domain.analysis.repository.AnalysisRequestRepository;
 import com.failforward.backend.domain.analysis.repository.MatchedCaseRepository;
 import com.failforward.backend.domain.experience.entity.FailureExperience;
 import com.failforward.backend.domain.experience.repository.FailureExperienceRepository;
@@ -23,16 +25,22 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.net.SocketTimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConversionException;
 import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -51,6 +59,7 @@ public class AIAnalysisService {
 
     private final FailureExperienceRepository experienceRepository;
     private final AiAnalysisRepository aiAnalysisRepository;
+    private final AnalysisRequestRepository analysisRequestRepository;
     private final MatchedCaseRepository matchedCaseRepository;
     @Qualifier("aiRestTemplate")
     private final RestTemplate aiRestTemplate;
@@ -78,6 +87,14 @@ public class AIAnalysisService {
 
     public AnalysisReportResponse getReport(Long experienceId) {
         FailureExperience experience = getExperience(experienceId);
+        AnalysisRequest.Status requestStatus = analysisRequestRepository.findById(experienceId)
+                .map(AnalysisRequest::getStatus).orElse(null);
+        if (requestStatus == AnalysisRequest.Status.ERROR) {
+            return AnalysisReportResponse.error(experience);
+        }
+        if (requestStatus == AnalysisRequest.Status.PENDING) {
+            return AnalysisReportResponse.notReady(experience);
+        }
         Optional<AiAnalysis> analysis = aiAnalysisRepository.findByExperience(experience);
         if (analysis.isEmpty()) {
             return AnalysisReportResponse.notReady(experience);
@@ -93,9 +110,22 @@ public class AIAnalysisService {
         if (!experience.getUser().getId().equals(currentUserProvider.getCurrentUser().id())) {
             throw new AccessDeniedException("Only the experience owner can request analysis.");
         }
-        AiAnalysis analysis = aiAnalysisRepository.findByExperience(experience)
-                .orElseGet(() -> requestAndPersistAnalysis(experience));
+        Optional<AiAnalysis> existing = aiAnalysisRepository.findByExperience(experience);
+        if (existing.isPresent()) {
+            return PatternAnalysisResponse.from(existing.get());
+        }
+        AiAnalysis analysis = requestAndPersistAnalysis(experience);
+        analysisRequestRepository.findById(experienceId).ifPresent(AnalysisRequest::ready);
         return PatternAnalysisResponse.from(analysis);
+    }
+
+    @Transactional
+    public void retryAnalysis(Long experienceId) {
+        FailureExperience experience = getExperience(experienceId);
+        if (!experience.getUser().getId().equals(currentUserProvider.getCurrentUser().id())) {
+            throw new AccessDeniedException("Only the experience owner can request analysis.");
+        }
+        requestAnalysisAfterCommit(experienceId, true);
     }
 
     public List<MatchedCaseResponse> getMatchedCases(Long analysisId) {
@@ -132,15 +162,26 @@ public class AIAnalysisService {
     }
 
     private void requestAnalysisAfterCommit(Long experienceId, boolean forceRefresh) {
-        eventPublisher.publishEvent(new AnalysisRequestedEvent(experienceId, forceRefresh));
+        AnalysisRequest request = analysisRequestRepository.findById(experienceId)
+                .orElseGet(() -> AnalysisRequest.create(experienceId));
+        long generation = request.requestAgain();
+        analysisRequestRepository.save(request);
+        eventPublisher.publishEvent(new AnalysisRequestedEvent(experienceId, forceRefresh, generation));
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    @Scheduled(fixedDelayString = "${app.analysis.pending-scan-delay-ms:30000}")
+    public void recoverPendingAnalysis() {
+        analysisRequestRepository.findByStatus(AnalysisRequest.Status.PENDING)
+                .forEach(request -> scheduleAnalysis(request.getExperienceId(), true, request.getGeneration()));
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void handleAnalysisRequested(AnalysisRequestedEvent event) {
-        scheduleAnalysis(event.experienceId(), event.forceRefresh());
+        scheduleAnalysis(event.experienceId(), event.forceRefresh(), event.generation());
     }
 
-    private void scheduleAnalysis(Long experienceId, boolean forceRefresh) {
+    private void scheduleAnalysis(Long experienceId, boolean forceRefresh, long generation) {
         if (!inFlightExperienceIds.add(experienceId)) {
             if (forceRefresh) {
                 pendingRefreshIds.add(experienceId);
@@ -154,33 +195,70 @@ public class AIAnalysisService {
                 TransactionTemplate template = new TransactionTemplate(transactionManager);
                 template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
                 try {
-                    template.executeWithoutResult(status -> processAnalysisJob(experienceId, forceRefresh));
+                    template.executeWithoutResult(status -> processAnalysisJob(experienceId, forceRefresh, generation));
                 } catch (AiServerException exception) {
+                    String errorCode = exception instanceof AiServerTimeoutException ? "ANALYSIS_TIMEOUT"
+                            : exception instanceof AiServerParseException ? "AI_PARSE_ERROR" : "AI_UPSTREAM_ERROR";
+                    markFailed(experienceId, generation, errorCode);
                     log.warn("AI analysis skipped for experienceId={} because AI server call failed: {}",
                             experienceId, exception.getMessage());
+                } catch (ObjectOptimisticLockingFailureException exception) {
+                    boolean superseded = analysisRequestRepository.findById(experienceId)
+                            .map(request -> request.getGeneration() != generation).orElse(false);
+                    if (superseded) {
+                        log.info("AI analysis result superseded by a newer request for experienceId={}", experienceId);
+                    } else {
+                        markFailed(experienceId, generation, "ANALYSIS_FAILED");
+                        log.error("AI analysis state update conflicted for experienceId={}", experienceId, exception);
+                        throw exception;
+                    }
                 } catch (RuntimeException exception) {
+                    markFailed(experienceId, generation,
+                            exception instanceof org.springframework.dao.DataAccessException
+                                    ? "DB_WRITE_FAILED" : "ANALYSIS_FAILED");
                     log.error("AI analysis persistence failed for experienceId={}", experienceId, exception);
                     throw exception;
                 } finally {
                     inFlightExperienceIds.remove(experienceId);
                     if (pendingRefreshIds.remove(experienceId)) {
-                        scheduleAnalysis(experienceId, true);
+                        analysisRequestRepository.findById(experienceId)
+                                .filter(request -> request.getStatus() == AnalysisRequest.Status.PENDING)
+                                .ifPresent(request -> scheduleAnalysis(experienceId, true, request.getGeneration()));
                     }
                 }
             });
         } catch (RuntimeException exception) {
             inFlightExperienceIds.remove(experienceId);
-            throw exception;
+            log.error("Could not schedule AI analysis for experienceId={}; persisted PENDING row will be scanned again",
+                    experienceId, exception);
         }
     }
 
-    private void processAnalysisJob(Long experienceId, boolean forceRefresh) {
+    private void processAnalysisJob(Long experienceId, boolean forceRefresh, long generation) {
+        AnalysisRequest request = analysisRequestRepository.findById(experienceId).orElseThrow();
+        if (request.getGeneration() != generation) {
+            return;
+        }
         FailureExperience experience = getExperience(experienceId);
         AiAnalysis existingAnalysis = aiAnalysisRepository.findByExperience(experience).orElse(null);
         if (existingAnalysis != null && !forceRefresh) {
+            request.ready();
             return;
         }
         requestAndPersistAnalysis(experience, existingAnalysis);
+        request.ready();
+    }
+
+    private void markFailed(Long experienceId, long generation, String errorCode) {
+        try {
+            TransactionTemplate template = new TransactionTemplate(transactionManager);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            template.executeWithoutResult(status -> analysisRequestRepository.findById(experienceId)
+                    .filter(request -> request.getGeneration() == generation)
+                    .ifPresent(request -> request.error(errorCode)));
+        } catch (RuntimeException exception) {
+            log.error("Could not persist AI analysis failure for experienceId={}", experienceId, exception);
+        }
     }
 
     private AiAnalysis requestAndPersistAnalysis(FailureExperience experience) {
@@ -346,10 +424,20 @@ public class AIAnalysisService {
             log.info("ai_analysis_response_received {}", analysisSupport.buildAiLogFields(experience.getId(), null, null, null));
             return response;
         } catch (ResourceAccessException exception) {
-            log.warn("ai_analysis_request_timeout {}", analysisSupport.buildAiLogFields(experience.getId(), null, null,
+            if (hasCause(exception, SocketTimeoutException.class)) {
+                log.warn("ai_analysis_request_timeout {}", analysisSupport.buildAiLogFields(experience.getId(), null, null,
+                        exception.getMessage()), exception);
+                throw new AiServerTimeoutException("AI server timeout.", exception);
+            }
+            log.warn("ai_analysis_connection_failed {}", analysisSupport.buildAiLogFields(experience.getId(), null, null,
                     exception.getMessage()), exception);
-            throw new AiServerTimeoutException("AI server timeout.", exception);
+            throw new AiServerException("AI server connection failed.", exception);
         } catch (RestClientException exception) {
+            if (hasCause(exception, HttpMessageConversionException.class)) {
+                log.error("ai_analysis_response_parse_failed {}", analysisSupport.buildAiLogFields(experience.getId(), null, null,
+                        exception.getMessage()), exception);
+                throw new AiServerParseException("AI response parsing failed.", exception);
+            }
             log.warn("ai_analysis_request_failed {}", analysisSupport.buildAiLogFields(experience.getId(), null, null,
                     exception.getMessage()), exception);
             throw new AiServerException("AI server request failed.", exception);
@@ -358,6 +446,15 @@ public class AIAnalysisService {
                     exception.getMessage()), exception);
             throw new AiServerParseException("AI response parsing failed.", exception);
         }
+    }
+
+    private boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private FailureExperience getExperience(Long experienceId) {

@@ -16,6 +16,8 @@
 
 **이번 초안 PR의 백엔드 범위:** 경험 저장 커밋 뒤 AI 분석을 별도 트랜잭션에서 실행합니다. 생성 응답은 `201`과 분석 대기 상태이며, AI/DB 실패 후에도 경험 행이 유지됩니다. [구현](server/src/main/java/com/failforward/backend/domain/analysis/service/AIAnalysisService.java) · [실패 격리 테스트](server/src/test/java/com/failforward/backend/domain/experience/api/ExperienceAiFailureIsolationTest.java) · [비동기 경계 테스트](server/src/test/java/com/failforward/backend/domain/experience/api/ExperienceAsyncCommitIntegrationTest.java) · [검증 범위와 남은 위험](docs/validation/analysis-after-commit-2026-12-09.md). 이 변경은 PR 병합 전까지 공개 `main`의 기능이 아닙니다.
 
+**후속 초안 PR의 범위:** 분석 요청의 `PENDING`·`READY`·`ERROR` 상태와 오류 코드를 DB에 저장하고, 소유자 전용 `POST /api/experiences/{id}/analysis/retry`로 수동 재시도를 받습니다. 서버 시작 시와 30초 간격으로 남은 `PENDING` 작업을 다시 찾습니다. `ERROR`는 자동 재시도하지 않습니다. [상태·재시도 계약](docs/validation/analysis-durable-retry-2026-12-10.md). 이 후속 변경도 병합 전까지 공개 `main`의 기능이 아닙니다.
+
 팀 전체 기능과 개인 기여는 구분합니다. 본인 계정 `duvwlq`의 [백엔드 경험 흐름](https://github.com/duvwlq/Sidepick/commit/ec7f08df)과 [AI 연동·테스트](https://github.com/duvwlq/Sidepick/commit/d6aad353) 커밋은 해당 코드 범위의 근거이며, 외부 서비스 운영 기간의 근거는 아닙니다.
 
 ---

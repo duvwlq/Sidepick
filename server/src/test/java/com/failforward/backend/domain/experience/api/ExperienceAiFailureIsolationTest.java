@@ -15,7 +15,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.failforward.backend.domain.analysis.entity.AiAnalysis;
+import com.failforward.backend.domain.analysis.entity.AnalysisRequest;
 import com.failforward.backend.domain.analysis.repository.AiAnalysisRepository;
+import com.failforward.backend.domain.analysis.repository.AnalysisRequestRepository;
+import com.failforward.backend.domain.analysis.service.AIAnalysisService;
 import com.failforward.backend.support.ApiIntegrationTestSupport;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -48,6 +51,8 @@ class ExperienceAiFailureIsolationTest extends ApiIntegrationTestSupport {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
     @SpyBean private AiAnalysisRepository aiAnalysisRepository;
+    @Autowired private AnalysisRequestRepository analysisRequestRepository;
+    @Autowired private AIAnalysisService aiAnalysisService;
 
     private MockRestServiceServer mockServer;
 
@@ -103,7 +108,7 @@ class ExperienceAiFailureIsolationTest extends ApiIntegrationTestSupport {
 
         mockMvc.perform(get("/api/reports/{experienceId}", experienceId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.reportStatus").value("NOT_READY"));
+                .andExpect(jsonPath("$.data.reportStatus").value("ERROR"));
         mockMvc.perform(post("/api/experiences/{experienceId}/analysis", experienceId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(otherToken)))
                 .andExpect(status().isForbidden());
@@ -116,6 +121,60 @@ class ExperienceAiFailureIsolationTest extends ApiIntegrationTestSupport {
                 .andExpect(jsonPath("$.data.reportStatus").value("READY"));
         assertThat(jdbcTemplate.queryForObject(
                 "select count(*) from ai_analysis where experience_id = ?", Integer.class, experienceId)).isEqualTo(1);
+        mockServer.verify();
+    }
+
+    @Test void ownerCanQueueDurableRetryButAnotherUserCannot() throws Exception {
+        expect(withServerError());
+        expect(withSuccess("{\"keywords\":[\"retry\"],\"summary\":\"queued retry succeeded\",\"risk_level\":\"low\"}",
+                MediaType.APPLICATION_JSON));
+        String ownerToken = registerAndLogin("queued-owner@sidepick.dev", "password123", "queuedOwner", "20s");
+        String otherToken = registerAndLogin("queued-other@sidepick.dev", "password123", "queuedOther", "20s");
+        long id = readId(mockMvc.perform(post("/api/experiences")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Queued retry\",\"content\":\"Persisted retry state\",\"categoryId\":1,\"failureReason\":\"test\"}"))
+                .andExpect(status().isCreated()).andReturn());
+        assertThat(analysisRequestRepository.findById(id).orElseThrow().getStatus())
+                .isEqualTo(AnalysisRequest.Status.ERROR);
+        mockMvc.perform(post("/api/experiences/{id}/analysis/retry", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(otherToken)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/experiences/{id}/analysis/retry", id)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(ownerToken)))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.reportStatus").value("NOT_READY"));
+        mockMvc.perform(get("/api/reports/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reportStatus").value("READY"))
+                .andExpect(jsonPath("$.data.summary").value("queued retry succeeded"));
+        AnalysisRequest request = analysisRequestRepository.findById(id).orElseThrow();
+        assertThat(request.getStatus()).isEqualTo(AnalysisRequest.Status.READY);
+        assertThat(request.getAttempts()).isEqualTo(2);
+        mockServer.verify();
+    }
+
+    @Test void startupScannerReplaysPersistedPendingRequest() throws Exception {
+        expect(withServerError());
+        expect(withSuccess("{\"keywords\":[\"recovered\"],\"summary\":\"recovered result\",\"risk_level\":\"low\"}",
+                MediaType.APPLICATION_JSON));
+        String token = registerAndLogin("recover-owner@sidepick.dev", "password123", "recoverOwner", "20s");
+        long id = readId(mockMvc.perform(post("/api/experiences")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Recovery target\",\"content\":\"Pending row survives worker loss\",\"categoryId\":1,\"failureReason\":\"test\"}"))
+                .andExpect(status().isCreated()).andReturn());
+        TransactionTemplate independent = new TransactionTemplate(transactionManager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        independent.executeWithoutResult(status -> analysisRequestRepository.findById(id)
+                .orElseThrow().requestAgain());
+        assertThat(analysisRequestRepository.findById(id).orElseThrow().getStatus())
+                .isEqualTo(AnalysisRequest.Status.PENDING);
+        aiAnalysisService.recoverPendingAnalysis();
+        mockMvc.perform(get("/api/reports/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reportStatus").value("READY"))
+                .andExpect(jsonPath("$.data.summary").value("recovered result"));
         mockServer.verify();
     }
 
@@ -143,6 +202,23 @@ class ExperienceAiFailureIsolationTest extends ApiIntegrationTestSupport {
                     Integer.class, "Isolation " + caseName);
             assertThat(experiences).isEqualTo(experienceRows);
             assertThat(analyses).isEqualTo(analysisRows);
+            String persistedStatus = jdbcTemplate.queryForObject(
+                    "select r.status from analysis_requests r join failure_experiences e on r.experience_id = e.id where e.title = ?",
+                    String.class, "Isolation " + caseName);
+            String persistedCode = jdbcTemplate.queryForObject(
+                    "select r.last_error_code from analysis_requests r join failure_experiences e on r.experience_id = e.id where e.title = ?",
+                    String.class, "Isolation " + caseName);
+            Integer attempts = jdbcTemplate.queryForObject(
+                    "select r.attempts from analysis_requests r join failure_experiences e on r.experience_id = e.id where e.title = ?",
+                    Integer.class, "Isolation " + caseName);
+            assertThat(persistedStatus).isEqualTo("ERROR");
+            assertThat(persistedCode).isEqualTo(switch (caseName) {
+                case "timeout" -> "ANALYSIS_TIMEOUT";
+                case "malformed" -> "AI_PARSE_ERROR";
+                case "dbfail" -> "DB_WRITE_FAILED";
+                default -> "AI_UPSTREAM_ERROR";
+            });
+            assertThat(attempts).isEqualTo(1);
         });
     }
 }
