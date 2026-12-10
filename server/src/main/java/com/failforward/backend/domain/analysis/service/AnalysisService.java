@@ -21,6 +21,10 @@ public class AnalysisService {
         return aiAnalysisService.createAnalysis(experienceId);
     }
 
+    public void retryAnalysis(Long experienceId) {
+        aiAnalysisService.retryAnalysis(experienceId);
+    }
+
     public AnalysisReportResponse getReport(Long experienceId) {
         return aiAnalysisService.getReport(experienceId);
     }

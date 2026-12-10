@@ -119,10 +119,18 @@ public final class AnalysisDtos {
         }
 
         public static AnalysisReportResponse notReady(FailureExperience experience) {
+            return withoutAnalysis(experience, "NOT_READY");
+        }
+
+        public static AnalysisReportResponse error(FailureExperience experience) {
+            return withoutAnalysis(experience, "ERROR");
+        }
+
+        private static AnalysisReportResponse withoutAnalysis(FailureExperience experience, String status) {
             return new AnalysisReportResponse(
                     experience.getId(),
                     null,
-                    "NOT_READY",
+                    status,
                     experience.getTitle(),
                     null,
                     List.of(),

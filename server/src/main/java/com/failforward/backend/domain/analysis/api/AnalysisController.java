@@ -7,6 +7,8 @@ import com.failforward.backend.domain.analysis.dto.AnalysisDtos.PatternAnalysisR
 import com.failforward.backend.domain.analysis.service.AnalysisService;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,6 +33,16 @@ public class AnalysisController {
     @PostMapping("/api/experiences/{experienceId}/analysis")
     public ApiResponse<PatternAnalysisResponse> createAnalysis(@PathVariable Long experienceId) {
         return ApiResponse.ok("Analysis created.", analysisService.createAnalysis(experienceId));
+    }
+
+    @PostMapping("/api/experiences/{experienceId}/analysis/retry")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ApiResponse<AnalysisRetryResponse> retryAnalysis(@PathVariable Long experienceId) {
+        analysisService.retryAnalysis(experienceId);
+        return ApiResponse.ok("Analysis retry queued.", new AnalysisRetryResponse(experienceId, "NOT_READY"));
+    }
+
+    public record AnalysisRetryResponse(Long experienceId, String reportStatus) {
     }
 
     @GetMapping("/api/analysis/{analysisId}/matched-cases")
