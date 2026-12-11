@@ -23,7 +23,7 @@ class UserApiIntegrationTest extends ApiIntegrationTestSupport {
         mockMvc.perform(get("/api/users/me"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.data.code").value("UNAUTHORIZED"));
+                .andExpect(jsonPath("$.errorCode").value("AUTH_REQUIRED"));
     }
 
     @Test

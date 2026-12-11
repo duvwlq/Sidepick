@@ -45,7 +45,7 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
                                 """))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.data.code").value("UNAUTHORIZED"));
+                .andExpect(jsonPath("$.errorCode").value("AUTH_REQUIRED"));
     }
 
     @Test
@@ -87,7 +87,7 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
                                 }
                                 """))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.data.detail").value("Email verification is required to write experiences."));
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
     }
 
     @Test
@@ -174,7 +174,7 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
 
         mockMvc.perform(get("/api/experiences/{experienceId}", experienceId))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.data.code").value("NOT_FOUND"));
+                .andExpect(jsonPath("$.errorCode").value("EXPERIENCE_NOT_FOUND"));
     }
 
     @Test
@@ -234,20 +234,20 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
         mockMvc.perform(get("/api/experiences")
                         .param("durationMonthsMin", "10")
                         .param("durationMonthsMax", "3"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
 
         mockMvc.perform(get("/api/experiences")
                         .param("investmentAmountMin", "1000000")
                         .param("investmentAmountMax", "100"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
 
         mockMvc.perform(get("/api/experiences")
                         .param("durationMonthsMin", "-1"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
 
         mockMvc.perform(get("/api/experiences")
                         .param("investmentAmountMin", "-1"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
     }
 
     @Test
@@ -266,7 +266,7 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
                                   "failureReasons": []
                                 }
                                 """))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
     }
 
     @Test
@@ -334,12 +334,12 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
                                 }
                                 """))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.data.code").value("FORBIDDEN"));
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
 
         mockMvc.perform(delete("/api/experiences/{experienceId}", experienceId)
                         .header(HttpHeaders.AUTHORIZATION, bearer(otherToken)))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.data.code").value("FORBIDDEN"));
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
     }
 
     @Test
@@ -371,7 +371,7 @@ class ExperienceApiIntegrationTest extends ApiIntegrationTestSupport {
 
         mockMvc.perform(get("/api/experiences/{experienceId}", experienceId))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.data.code").value("NOT_FOUND"));
+                .andExpect(jsonPath("$.errorCode").value("EXPERIENCE_NOT_FOUND"));
     }
 
     private long createExperienceWithPayload(String token, String payload) throws Exception {
