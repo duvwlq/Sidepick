@@ -15,26 +15,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Verify checked-out head
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
-          cache-dependency-path: server/pom.xml
-      - name: Run complete backend suite
-        run: mvn -B -ntp -f server/pom.xml test
-
-  mysql-flyway-restart:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Verify checked-out head
         env:
@@ -46,5 +26,44 @@ jobs:
           java-version: '17'
           cache: maven
           cache-dependency-path: server/pom.xml
+      - name: Run complete backend suite
+        run: |
+          mvn -B -ntp -f server/pom.xml test
+          mvn -B -ntp -f server/pom.xml -DskipTests package
+      - name: Package pre-V4 application from PR #7
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/sidepick-pre-v4" 70358ba2f89708a9f010574102f95845f94ff778
+          mvn -B -ntp -o -f "$RUNNER_TEMP/sidepick-pre-v4/server/pom.xml" -DskipTests package
+          cp "$RUNNER_TEMP/sidepick-pre-v4/server/target/failforward-backend-0.0.1-SNAPSHOT.jar" server/target/pre-v4.jar
+          cp server/target/failforward-backend-0.0.1-SNAPSHOT.jar server/target/integrated.jar
+          git worktree remove "$RUNNER_TEMP/sidepick-pre-v4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sidepick-analysis-jars
+          path: |
+            server/target/pre-v4.jar
+            server/target/integrated.jar
+          retention-days: 1
+
+  mysql-flyway-restart:
+    needs: full-backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify checked-out head
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: sidepick-analysis-jars
+          path: server/target
       - name: Apply Flyway V4 to full pre-V4 schema and verify state across restarts
         run: bash scripts/validation/verify-analysis-mysql-integration.sh

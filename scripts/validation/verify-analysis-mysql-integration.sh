@@ -12,16 +12,14 @@ cleanup() {
     wait "$app_pid" 2>/dev/null || true
   fi
   docker rm -f "$container" >/dev/null 2>&1 || true
-  git -C "$repo_root" worktree remove --force "$task_dir/pre-v4" >/dev/null 2>&1 || true
   rm -rf "$task_dir"
 }
 trap cleanup EXIT
 
-git -C "$repo_root" worktree add --detach "$task_dir/pre-v4" 70358ba2f89708a9f010574102f95845f94ff778
-mvn -B -ntp -q -f "$task_dir/pre-v4/server/pom.xml" -DskipTests package
-mvn -B -ntp -q -f "$repo_root/server/pom.xml" -DskipTests package
-base_jar="$task_dir/pre-v4/server/target/failforward-backend-0.0.1-SNAPSHOT.jar"
-current_jar="$repo_root/server/target/failforward-backend-0.0.1-SNAPSHOT.jar"
+base_jar="$repo_root/server/target/pre-v4.jar"
+current_jar="$repo_root/server/target/integrated.jar"
+test -s "$base_jar"
+test -s "$current_jar"
 
 docker run -d --name "$container" --publish 127.0.0.1::3306 \
   --env MYSQL_ROOT_PASSWORD=smoke --env MYSQL_DATABASE=sidepick_migration mysql:8.4.8 >/dev/null
